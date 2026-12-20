@@ -1,69 +1,107 @@
-# TEMP chai script - used by .github/workflows/chai-temp-app-group-fix.yml
-# Associates the LoopFollow App Group with the LoopFollowNotificationService
-# App ID via the App Store Connect API. Idempotent. Prints status only and
-# never prints secret values.
+# TEMP chai: ensure the LoopFollow Notification Service App ID has the LoopFollow
+# App Group capability (with the APP_GROUP_IDS setting) and an explicit app-group
+# association, so a regenerated provisioning profile includes the group.
+# Prints state only; never prints secret values.
 require 'spaceship'
 
-BUNDLE_ID = 'com.RN4R6FYB96.LoopFollow.LoopFollowNotificationService'
 APP_GROUP = 'group.com.RN4R6FYB96.LoopFollow'
+APP_ID    = 'com.RN4R6FYB96.LoopFollow.LoopFollowNotificationService'
+GROUP_OPTION_KEY = APP_GROUP
 
-key_content = ENV.fetch('FASTLANE_KEY').gsub('\n', "\n")
 token = Spaceship::ConnectAPI::Token.create(
   key_id: ENV.fetch('FASTLANE_KEY_ID'),
   issuer_id: ENV.fetch('FASTLANE_ISSUER_ID'),
-  key: key_content
+  key: ENV.fetch('FASTLANE_KEY')
 )
-client = Spaceship::ConnectAPI::APIClient.new(token: token)
+Spaceship::ConnectAPI.token = token
+client = Spaceship::ConnectAPI.client
 
-# 1. App ID must exist (created earlier by the Add Identifiers workflow).
-bundle_items = client.get('bundleIds', { filter: { identifier: BUNDLE_ID } }).body['data'] || []
-abort "ERROR: App ID #{BUNDLE_ID} not found - run the Add Identifiers workflow first" if bundle_items.empty?
-bundle_id = bundle_items.first['id']
-puts "App ID found: #{BUNDLE_ID} (id=#{bundle_id})"
-
-# 2. App Group must exist.
-group_items = client.get('appGroups', { limit: 200 }).body['data'] || []
-group = group_items.find { |g| g.dig('attributes', 'identifier') == APP_GROUP }
-abort "ERROR: App Group #{APP_GROUP} not found in the developer account" unless group
-group_id = group['id']
-puts "App Group found: #{APP_GROUP} (id=#{group_id})"
-
-# 3. Safety net: ensure the APP_GROUPS capability is enabled on the App ID
-#    (the Add Identifiers workflow already enables it).
-cap_items = client.get("bundleIds/#{bundle_id}/bundleIdCapabilities").body['data'] || []
-cap = cap_items.find { |c| c.dig('attributes', 'capabilityType') == 'APP_GROUPS' }
-if cap.nil?
-  puts 'APP_GROUPS capability missing - creating it'
-  client.post('bundleIdCapabilities', {
-    data: {
-      type: 'bundleIdCapabilities',
-      attributes: { capabilityType: 'APP_GROUPS', enabled: true },
-      relationships: {
-        bundleId: { data: { type: 'bundleIds', id: bundle_id } }
-      }
-    }
-  })
-else
-  puts 'APP_GROUPS capability already present'
+def setting_key(s)
+  (s['key'] || s[:key]).to_s
 end
 
-# 4. Associate the App Group with the App ID (idempotent).
+def option_key(o)
+  (o['key'] || o[:key]).to_s
+end
+
+def option_enabled?(o)
+  v = o['enabled']
+  v = o[:enabled] if v.nil?
+  v
+end
+
+def cap_has_group?(cap, group)
+  return false unless cap && cap.settings
+  Array(cap.settings).any? do |s|
+    next false unless setting_key(s) == 'APP_GROUP_IDS'
+    Array(s['options'] || s[:options]).any? { |o| option_key(o) == group && option_enabled?(o) }
+  end
+end
+
+# 1) Bundle ID
+bundle_id = Spaceship::ConnectAPI::BundleId.find(APP_ID)
+abort("bundle ID not found: #{APP_ID}") unless bundle_id
+puts "bundleId resource id=#{bundle_id.id} identifier=#{bundle_id.identifier}"
+
+# 2) APP_GROUPS capability carrying the group setting
+caps = bundle_id.get_capabilities
+puts "capabilities: #{caps.map(&:capability_type).inspect}"
+cap = caps.find { |c| c.capability_type == 'APP_GROUPS' }
+group_setting = [{ 'key' => 'APP_GROUP_IDS', 'options' => [{ 'key' => GROUP_OPTION_KEY, 'enabled' => true }] }]
+
+if cap.nil?
+  puts 'APP_GROUPS capability missing -> creating with APP_GROUP_IDS setting'
+  bundle_id.create_capability(Spaceship::ConnectAPI::BundleIdCapability::Type::APP_GROUPS, settings: group_setting)
+elsif cap_has_group?(cap, APP_GROUP)
+  puts 'APP_GROUPS capability already has the target group setting'
+else
+  puts 'APP_GROUPS capability present but target group setting missing -> patching configuration'
+  cap.update!(enabled: true, settings: group_setting)
+end
+
+# 3) Explicit bundleId <-> appGroup association (best effort)
+agid = nil
 begin
-  client.post('bundleIdAppGroups', {
+  resp = client.get('v1/appGroups', { filter: { identifier: APP_GROUP }, limit: 1 })
+  data = (resp.body && resp.body['data']) || []
+  agid = data.first && data.first['id']
+rescue => e
+  puts "appGroups filtered lookup raised (endpoint may be unreadable for API keys): #{e.class}"
+end
+if agid.nil?
+  begin
+    resp = client.get('v1/appGroups', { limit: 200 })
+    data = (resp.body && resp.body['data']) || []
+    match = data.find { |g| (g.dig('attributes', 'identifier') || '').end_with?('RN4R6FYB96.LoopFollow') }
+    agid = match && match['id']
+  rescue => e
+    puts "appGroups list lookup raised: #{e.class}"
+  end
+end
+
+if agid
+  body = {
     data: {
       type: 'bundleIdAppGroups',
       relationships: {
-        appGroup: { data: { type: 'appGroups', id: group_id } },
-        bundleId: { data: { type: 'bundleIds', id: bundle_id } }
+        bundleId: { data: { type: 'bundleIds', id: bundle_id.id } },
+        appGroup: { data: { type: 'appGroups', id: agid } }
       }
     }
-  })
-  puts 'SUCCESS: App Group associated with App ID'
-rescue StandardError => e
-  msg = e.message.to_s.downcase
-  if msg.include?('already') || msg.include?('duplicate') || msg.include?('conflict') || msg.include?('409')
-    puts 'App Group association already exists - nothing to do'
-  else
-    raise
+  }
+  begin
+    client.post('v1/bundleIdAppGroups', body)
+    puts "linked app group resource #{agid} to bundle id #{bundle_id.id}"
+  rescue => e
+    msg = e.message.to_s
+    if msg.include?('409') || msg.downcase.include?('already')
+      puts 'association already exists (409) - fine'
+    else
+      puts "association POST failed: #{e.class}: #{msg[0, 300]}"
+    end
   end
+else
+  puts 'app group resource id not resolvable via API; skipping explicit association (any existing portal assignment is still valid)'
 end
+
+puts 'TEMP associate script finished'
