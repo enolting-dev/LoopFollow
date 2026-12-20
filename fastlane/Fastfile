@@ -323,6 +323,27 @@ platform :ios do
     )
   end
 
+  desc "TEMP chai: regenerate the notification-service profile after the App Group association"
+  lane :temp_fix_notification_profile do
+    setup_ci if ENV['CI']
+    ENV["MATCH_READONLY"] = false.to_s
+
+    app_store_connect_api_key(
+      key_id: "#{FASTLANE_KEY_ID}",
+      issuer_id: "#{FASTLANE_ISSUER_ID}",
+      key_content: "#{FASTLANE_KEY}"
+    )
+
+    match(
+      type: "appstore",
+      force: true,
+      verbose: true,
+      renew_expired_certs: false,
+      git_basic_authorization: Base64.strict_encode64("#{GITHUB_REPOSITORY_OWNER}:#{GH_PAT}"),
+      app_identifier: [NOTIFICATION_SERVICE_IDENTIFIER]
+    )
+  end
+
   desc "Validate Secrets"
   lane :validate_secrets do
     setup_ci if ENV['CI']
