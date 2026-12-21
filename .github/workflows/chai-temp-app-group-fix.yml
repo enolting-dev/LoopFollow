@@ -55,17 +55,18 @@ jobs:
 
       - name: Dump Notification Service Profile Entitlements
         run: |
-          PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
-          echo "Installed profiles:"
-          ls -1 "$PROFILES_DIR" 2>/dev/null | head -30
-          for f in "$PROFILES_DIR"/*.mobileprovision; do
-            [ -f "$f" ] || continue
-            PLIST=$(security cms -D -i "$f" 2>/dev/null) || continue
-            NAME=$(echo "$PLIST" | plutil -extract Name raw - 2>/dev/null)
-            BID=$(echo "$PLIST" | plutil -extract Entitlements.application-identifier raw - 2>/dev/null)
-            echo "--- profile: $NAME | bundle: $BID"
-            if echo "$BID" | grep -q 'LoopFollowNotificationService'; then
-              echo "=== Notification Service entitlements ==="
-              echo "$PLIST" | plutil -extract Entitlements json -
-            fi
+          for PROFILES_DIR in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"; do
+            echo "Scanning: $PROFILES_DIR"
+            ls -1 "$PROFILES_DIR" 2>/dev/null | head -30
+            for f in "$PROFILES_DIR"/*.mobileprovision; do
+              [ -f "$f" ] || continue
+              PLIST=$(security cms -D -i "$f" 2>/dev/null) || continue
+              NAME=$(echo "$PLIST" | plutil -extract Name raw - 2>/dev/null)
+              BID=$(echo "$PLIST" | plutil -extract Entitlements.application-identifier raw - 2>/dev/null)
+              echo "--- profile: $NAME | bundle: $BID"
+              if echo "$BID" | grep -q 'LoopFollowNotificationService'; then
+                echo "=== Notification Service entitlements ==="
+                echo "$PLIST" | plutil -extract Entitlements json -
+              fi
+            done
           done
