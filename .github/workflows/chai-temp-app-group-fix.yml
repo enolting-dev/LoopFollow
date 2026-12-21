@@ -54,28 +54,4 @@ jobs:
         run: fastlane temp_fix_notification_profile
 
       - name: Dump Provisioning Profile Entitlements
-        run: |
-          for PROFILES_DIR in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"; do
-            echo "Scanning: $PROFILES_DIR"
-            ls -1 "$PROFILES_DIR" 2>/dev/null | head -30
-            for f in "$PROFILES_DIR"/*.mobileprovision; do
-              [ -f "$f" ] || continue
-              echo "=== file: $(basename "$f") ==="
-              security cms -D -i "$f" > /tmp/profile.plist 2>/dev/null || { echo "decode failed: $f"; continue; }
-              python3 <<'PYEOF'
-import plistlib, json
-try:
-    with open('/tmp/profile.plist','rb') as fh:
-        p = plistlib.load(fh)
-    ent = p.get('Entitlements', {}) or {}
-    print("Name:", p.get('Name'))
-    print("AppIDName:", p.get('AppIDName'))
-    print("Entitlements:")
-    print(json.dumps(ent, indent=2, sort_keys=True))
-    groups = ent.get('com.apple.security.application-groups')
-    print("HAS_APP_GROUPS:", bool(groups), groups)
-except Exception as e:
-    print("parse error:", e)
-PYEOF
-            done
-          done
+        run: python3 scripts/temp_dump_profiles.py
